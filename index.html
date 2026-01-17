@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Electronics Engineer</title>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <style>
+        :root { --bg: #1e1e1e; --chat-bg: #2d2d2d; --text: #e0e0e0; --accent: #4caf50; --user-msg: #3d4f5c; --ai-msg: #2d2d2d; }
+        body { margin: 0; font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+        
+        /* Header & Config */
+        header { padding: 10px 20px; border-bottom: 1px solid #444; display: flex; justify-content: space-between; align-items: center; }
+        input[type="password"] { background: #333; border: 1px solid #555; color: white; padding: 5px; border-radius: 4px; }
+        select { background: #333; color: white; border: 1px solid #555; padding: 5px; }
+
+        /* Chat Area */
+        #chat-container { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 15px; }
+        .message { max-width: 90%; padding: 15px; border-radius: 8px; line-height: 1.6; position: relative; }
+        .user { align-self: flex-end; background: var(--user-msg); }
+        .assistant { align-self: flex-start; background: var(--ai-msg); border: 1px solid #444; width: 100%; max-width: 900px; }
+        
+        /* Content Styling */
+        pre { background: #111; padding: 10px; border-radius: 5px; overflow-x: auto; }
+        code { font-family: 'Consolas', monospace; }
+        a { color: #64b5f6; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        
+        /* Circuit/SVG & Graph Containers */
+        .svg-container { background: white; padding: 10px; border-radius: 5px; margin: 10px 0; text-align: center; overflow-x: auto; }
+        .plot-container { background: white; padding: 10px; border-radius: 5px; margin: 10px 0; height: 400px; }
+
+        /* Input Area */
+        #input-area { padding: 20px; background: #252525; border-top: 1px solid #444; display: flex; gap: 10px; }
+        textarea { flex: 1; background: #333; border: 1px solid #555; color: white; padding: 10px; border-radius: 5px; resize: none; height: 50px; }
+        button { background: var(--accent); color: white; border: none; padding: 0 20px; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        button:disabled { background: #555; cursor: not-allowed; }
+        
+        .loading::after { content: " ▋"; animation: blink 1s step-start infinite; }
+        @keyframes blink { 50% { opacity: 0; } }
+    </style>
+</head>
+<body>
+
+<header>
+    <div style="font-weight:bold;">⚡ AI Electronic Engineer</div>
+    <div style="display:flex; gap:10px;">
+        <select id="provider">
+            <option value="openai">OpenAI (GPT-4o)</option>
+            <option value="anthropic">Anthropic (Claude 3.5)</option>
+        </select>
+        <input type="password" id="api-key" placeholder="Paste API Key Here">
+    </div>
+</header>
+
+<div id="chat-container">
+    <div class="message assistant">
+        電子工作のアシスタントです。回路設計、基板パターン、周波数特性解析などを行えます。<br>
+        「〇〇の回路図を書いて」「データシートのリンクを教えて」「ローパスフィルタの周波数特性をグラフにして」と指示してください。
+    </div>
+</div>
+
+<div id="input-area">
+    <textarea id="user-input" placeholder="質問を入力... (Ctrl+Enterで送信)"></textarea>
+    <button id="send-btn">送信</button>
+</div>
+
+<script>
+    const chatContainer = document.getElementById('chat-container');
+    const userInput = document.getElementById('user-input');
+    const sendBtn = document.getElementById('send-btn');
+    const apiKeyInput = document.getElementById('api-key');
+    const providerSelect = document.getElementById('provider');
+
+    // System Prompt: Defines the AI's persona and output capabilities
+    const SYSTEM_PROMPT = `
+あなたは世界最高峰の電子工作エンジニアAIです。
+以下のルールに厳格に従ってください。
+
+1. **回路図・実装図の生成**:
+   - ユーザーが回路図や基板図を求めた場合、**必ずSVGコード**を生成してください。
+   - コードブロックは \`\`\`xml ではなく、必ず \`\`\`svg と指定してください。
+   - **回路図**: JIS/IEC記号に似たシンプルなパスで描画。背景は白。
+   - **ユニバーサル基板**: 2.54mmピッチの穴（円）を描画し、配線（線）と部品配置を示すこと。実体配線図のように描く。
+
+2. **グラフの生成**:
+   - 周波数特性などのグラフが必要な場合、**Plotly.js用のJSONデータ**のみを生成してください。
+   - コードブロックは \`\`\`json:plot と指定してください。
+   - JSONは \`{ "data": [...], "layout": {...} }\` の形式である必要があります。
+
+3. **データシート・資料**:
+   - 可能な限り正確なURLを提示するか、Google検索用のリンク \`[部品名 DataSheet](https://www.google.com/search?q=...)\` を生成してください。
+
+4. **回答スタイル**:
+   - 解説は的確かつ簡潔に。
+   - 数式はLaTeX形式 ($...$) で記述。
+`;
+
+    // Handle Sending
+    async function sendMessage() {
+        const text = userInput.value.trim();
+        const apiKey = apiKeyInput.value.trim();
+        const provider = providerSelect.value;
+        
+        if (!text) return;
+        if (!apiKey) { alert("API Keyを入力してください"); return; }
+
+        // Add User Message
+        appendMessage('user', text);
+        userInput.value = '';
+        
+        // Add Loading Assistant Message
+        const loadingId = appendMessage('assistant', '<span class="loading">思考中...</span>');
+        
+        try {
+            let responseText = "";
+            if (provider === 'openai') {
+                responseText = await callOpenAI(text, apiKey);
+            } else {
+                responseText = await callAnthropic(text, apiKey);
+            }
+            updateMessage(loadingId, responseText);
+        } catch (e) {
+            updateMessage(loadingId, `<span style="color:red">Error: ${e.message}</span>`);
+        }
+    }
+
+    // OpenAI API Handler
+    async function callOpenAI(prompt, key) {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${key}`
+            },
+            body: JSON.stringify({
+                model: "gpt-4o",
+                messages: [
+                    { role: "system", content: SYSTEM_PROMPT },
+                    { role: "user", content: prompt }
+                ],
+                temperature: 0.2
+            })
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error.message);
+        return data.choices[0].message.content;
+    }
+
+    // Anthropic API Handler
+    async function callAnthropic(prompt, key) {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: {
+                'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+                'content-type': 'application/json',
+                'anthropic-dangerous-direct-browser-access': 'true' // Necessary for client-side only
+            },
+            body: JSON.stringify({
+                model: "claude-3-5-sonnet-20240620",
+                system: SYSTEM_PROMPT,
+                messages: [{ role: "user", content: prompt }],
+                max_tokens: 4096
+            })
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error.message);
+        return data.content[0].text;
+    }
+
+    // UI Rendering Logic
+    function appendMessage(role, htmlContent) {
+        const id = 'msg-' + Date.now();
+        const div = document.createElement('div');
+        div.className = `message ${role}`;
+        div.id = id;
+        div.innerHTML = htmlContent;
+        chatContainer.appendChild(div);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+        return id;
+    }
+
+    function updateMessage(id, rawMarkdown) {
+        const div = document.getElementById(id);
+        if (!div) return;
+
+        // Custom Renderer for SVG and Plotly
+        const renderer = new marked.Renderer();
+        
+        // Override code block rendering
+        renderer.code = function(code, language) {
+            // 1. Handle SVG
+            if (language === 'svg') {
+                return `<div class="svg-container">${code}</div>`;
+            }
+            // 2. Handle Plotly JSON
+            if (language === 'json:plot') {
+                const plotId = 'plot-' + Math.random().toString(36).substr(2, 9);
+                setTimeout(() => {
+                    try {
+                        const json = JSON.parse(code);
+                        Plotly.newPlot(plotId, json.data, json.layout);
+                    } catch(e) { console.error("Plot error", e); }
+                }, 100);
+                return `<div id="${plotId}" class="plot-container"></div>`;
+            }
+            // 3. Normal Code
+            return `<pre><code class="hljs ${language}">${hljs.highlightAuto(code).value}</code></pre>`;
+        };
+
+        div.innerHTML = marked.parse(rawMarkdown, { renderer: renderer });
+        
+        // Re-highlight code blocks that weren't special
+        div.querySelectorAll('pre code').forEach((block) => {
+            hljs.highlightElement(block);
+        });
+        
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+    }
+
+    // Event Listeners
+    sendBtn.addEventListener('click', sendMessage);
+    userInput.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.key === 'Enter') sendMessage();
+    });
+
+</script>
+</body>
+</html>
